@@ -5,11 +5,13 @@
 | Tool | Arguments | Returns |
 |---|---|---|
 | `list_authorized_accounts` | none | `{status, accounts:[{account_id, name, username, origins, has_totp}]}` |
-| `request_login` | `account_id`, optional `browser_session_id`, optional `wait_seconds` (default 60) | `{request_id, account_id, status, detail}` |
+| `request_login` | `account_id` (or a `gatehouse://` reference), optional `browser_session_id`, optional `wait_seconds` (default 60) | `{request_id, account_id, status, detail}` |
 | `get_login_status` | `request_id` | same shape |
 | `logout` | `account_id`, optional `browser_session_id` | `{account_id, status, detail}` |
+| `request_secret` | `label`, `reason`, optional `placeholder`, optional `wait_seconds` (default 300, 30–900) | `{request_id, status, detail}`; on `provided` also `file`, `expires_at` |
+| `discard_secret` | `file` | `{status}` |
 
-There is no tool, endpoint or parameter that returns a password or TOTP value.
+There is no tool, endpoint or parameter that returns a website password or TOTP value. `request_secret` hands the agent a value the person typed for it; see [Secret requests](#secret-requests).
 
 The adapter reads `GATEHOUSE_AGENT_CONFIG`, a JSON file `{"url", "agent_id", "sign_key"}` written by `gatehouse agent add`.
 
@@ -30,6 +32,34 @@ The adapter reads `GATEHOUSE_AGENT_CONFIG`, a JSON file `{"url", "agent_id", "si
 
 `detail` is a fixed word such as `credentials_rejected`, `redirected_to_unapproved_origin`, `form_action_mismatch`, `human_verification_timeout`, `blocked_after_repeated_failures_user_must_reset`. It never contains page content or values.
 
+## Gatehouse references
+
+Every account has a reference: `gatehouse://<name>` (the name lower-cased, other characters turned into `-`), or `gatehouse://<id>` when two accounts share a name. The app shows it with a copy button on each website.
+
+When an agent asks you for a website password, answer with the reference instead. The agent passes it to `request_login` as `account_id` and Gatehouse signs in as usual. A reference names an account for Gatehouse to use; it never stands for the password, and no tool, endpoint or app screen turns it into one. A reference to an account the agent has no access to, an ambiguous one and an unknown one all return `permission_denied` / `not_authorized`.
+
+## Secret requests
+
+When an agent needs a value only the person has (an API key, a pairing code, a sudo password), it calls `request_secret` instead of asking in chat. The feature is off until the person switches on **Settings › Let agents ask you for secrets**, and it needs the Gatehouse app running.
+
+1. The broker opens a request (in memory only) and sends the app a prompt: the agent's name, its `label`, `reason` and `placeholder`, cleaned of control and bidi characters and cut to 120/500/80 characters. The app shows a floating panel and a notification.
+2. The person types the value, gives a 1Password reference (`op://vault/item/field`, read by the app with `op read` as the person), or declines.
+3. The app sends the answer over its authenticated channel. The broker keeps the value in memory, never in `state.db` or the audit log.
+4. The adapter collects it once (`/v1/secret/redeem`) and writes it to `~/.config/gatehouse/secrets/<request_id>.secret`: mode 0600 in a 0700 folder, no trailing newline. The tool result carries the path, never the value. The adapter deletes files older than 24 hours whenever it starts or handles a request; `discard_secret` deletes one sooner.
+
+The prompt closes when the request expires (`wait_seconds`), when the agent cancels the tool call (MCP `notifications/cancelled`) or its client disconnects, when nothing has polled for 20 seconds (the run is gone), when the person switches the feature off, or when the agent is revoked. A provided value not collected within 10 minutes is dropped.
+
+| Status | Meaning |
+|---|---|
+| `pending` | Waiting for the person |
+| `provided` | Answered; `file` holds the value |
+| `declined` | The person said no (or the value was over 16 KiB). Don't ask again unless told to |
+| `expired` | Nobody answered in time, or the value wasn't collected |
+| `cancelled` | The agent stopped waiting, the feature was switched off, or the agent was revoked |
+| `permission_denied` | Secret requests are off |
+| `app_not_running` | The Gatehouse app isn't connected |
+| `invalid_request` | `label` missing, or already 3 requests open for this agent |
+
 ## HTTP API
 
 `POST` to `http://127.0.0.1:<port>` with a JSON body.
@@ -42,6 +72,10 @@ The adapter reads `GATEHOUSE_AGENT_CONFIG`, a JSON file `{"url", "agent_id", "si
 | `/v1/login/status` | `{request_id}` |
 | `/v1/login/cancel` | `{request_id}` |
 | `/v1/logout` | `{account_id, browser_session_id}` |
+| `/v1/secret/request` | `{label, reason, placeholder?, wait_seconds?}` |
+| `/v1/secret/status` | `{request_id}`; also the agent's heartbeat |
+| `/v1/secret/redeem` | `{request_id}` → `value` once, only for the agent that asked |
+| `/v1/secret/cancel` | `{request_id}` |
 
 Headers on every request:
 

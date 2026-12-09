@@ -58,7 +58,10 @@ struct MenuContent: View {
             Text(model.attention?.loginsDisabled == true ? "Sign-ins are paused" : "Gatehouse is running")
         }
         if let a = model.attention {
-            if !a.handoffs.isEmpty || a.approvals > 0 { Divider() }
+            if !a.handoffs.isEmpty || a.approvals > 0 || (a.secretRequests ?? 0) > 0 { Divider() }
+            if let n = a.secretRequests, n > 0 {
+                Button("\(n) secret request\(n == 1 ? "" : "s") waiting…") { model.showSecretPrompts() }
+            }
             ForEach(a.handoffs, id: \.self) { h in
                 Button("\(Harness.byAgentName[h.agent]?.title ?? h.agent) needs help signing in to \(h.account)…") {
                     show(); model.selection = .needsYou

@@ -14,6 +14,7 @@ from aiohttp import web
 
 from . import admin as A
 from . import login as L
+from . import secret_requests as S
 from . import totp as totp_mod
 from .cdp import Browser, CDPError
 from .handoff import CODE_PAGE, GONE, PAGE, Handoff
@@ -31,6 +32,7 @@ MAX_FAILURES = 2
 REQUEST_TTL = 3600.0
 REVOKE_POLL = 2.0
 FILLER_TIMEOUT = 180.0                # a Safari sign-in, including a person solving a CAPTCHA on screen
+SECRET_SWEEP = 1.0                    # how often expired or abandoned secret prompts are closed
 FILLER_STATUSES = {L.SIGNED_IN, L.ALREADY, L.FAILED, L.UNSUPPORTED, L.PERMISSION_REQUIRED, L.CANCELLED}
 
 
@@ -70,6 +72,7 @@ class Broker:
         self.handoffs: dict[str, Handoff] = {}
         self.filler: web.WebSocketResponse | None = None       # the Gatehouse app, for Safari sign-ins
         self._filler_pending: dict[str, tuple] = {}            # request_id -> (filler ws, future)
+        self.secrets = S.SecretDesk()                          # secret requests; values in memory only
 
     # --- app -----------------------------------------------------------------
     def app(self) -> web.Application:
@@ -83,6 +86,10 @@ class Broker:
         r.add_post("/v1/safari/login", self._api(self.h_safari_login))
         r.add_get("/filler/ws", self.h_filler_ws)
         r.add_post("/v1/logout", self._api(self.h_logout))
+        r.add_post("/v1/secret/request", self._api(self.h_secret_request))
+        r.add_post("/v1/secret/status", self._api(self.h_secret_status))
+        r.add_post("/v1/secret/redeem", self._api(self.h_secret_redeem))
+        r.add_post("/v1/secret/cancel", self._api(self.h_secret_cancel))
         r.add_get("/cdp/{token}/json/version", self.h_cdp_version)
         r.add_get("/cdp/{token}/json/version/", self.h_cdp_version)
         r.add_get("/cdp/{token}/devtools/browser", self.h_cdp_ws)
@@ -99,6 +106,7 @@ class Broker:
             "agent/connect": self.a_agent_connect, "agent/revoke": self.a_agent_revoke,
             "access": self.a_access, "approval/approve": self.a_approve, "approval/deny": self.a_deny,
             "logins": self.a_logins, "filler/register": self.a_filler_register,
+            "secrets/settings": self.a_secret_settings,
         }.items():
             r.add_post(f"/admin/{path}", self._admin(fn))
         app.on_startup.append(self._on_start)
@@ -112,6 +120,7 @@ class Broker:
         self.store.prune_audit()
         self.store.audit("broker_started", result="unlocked" if self.key else "locked")
         self._reaper = asyncio.create_task(self._reap_revoked())
+        self._secret_sweeper = asyncio.create_task(self._sweep_secrets())
 
     async def _reap_revoked(self) -> None:
         """Shut down the browsers of agents that have been revoked."""
@@ -123,9 +132,17 @@ class Broker:
                     self.browsers.pop(agent_id, None)
                     self.session_ids.pop(agent_id, None)
                     await b.stop()
+            for req in list(self.secrets.pending()):
+                row = self.store.agent(req.agent_id)
+                if row is None or row["revoked_at"] is not None:
+                    for r in self.secrets.drop_agent(req.agent_id):
+                        await self._close_prompt(r)
 
     async def _on_stop(self, app) -> None:
         self._reaper.cancel()
+        self._secret_sweeper.cancel()
+        for req in self.secrets.pending():
+            self.secrets.cancel(req, "gatehouse_stopped")
         self.store.set_setting("boot_id", "")
         self.store.set_setting("handoffs", "[]")
         for req in self.requests.values():
@@ -255,6 +272,17 @@ class Broker:
         self.store.audit("filler_registered")
         return {"filler_key": key}
 
+    def a_secret_settings(self, p: dict, token: str) -> dict:
+        """Switch secret requests on or off. Off by default; off also closes open prompts at the next sweep."""
+        on = bool(p.get("enabled"))
+        self.store.set_setting("secret_requests", "1" if on else "0")
+        self.store.audit("secret_requests_" + ("enabled" if on else "disabled"))
+        if not on:
+            for req in self.secrets.pending():
+                self.secrets.cancel(req, "the_user_turned_secret_requests_off")
+                asyncio.get_running_loop().create_task(self._close_prompt(req))
+        return {"enabled": on}
+
     async def h_attention(self, request: web.Request):
         """What the app's menu-bar icon shows without being unlocked: who is waiting for you, nothing more."""
         agents = {a["id"]: a["name"] for a in self.store.agents()}
@@ -266,6 +294,8 @@ class Broker:
             "approvals": len(self.store.approvals()),
             "logins_disabled": self.store.logins_disabled(),
             "app_connected": self.filler is not None and not self.filler.closed,
+            "secret_requests_enabled": self._secrets_enabled(),
+            "secret_requests": len(self.secrets.pending()),
         })
 
     # --- browser sessions ------------------------------------------------------
@@ -303,7 +333,7 @@ class Broker:
         return self._start_login(agent_id, p, safari=True)
 
     def _start_login(self, agent_id: str, p: dict, safari: bool) -> dict:
-        cid = str(p.get("account_id", ""))[:64]
+        cid = str(p.get("account_id", ""))[:200]
 
         def out(status: str, detail: str, origin: str | None = None, decision: str = "denied") -> dict:
             self.store.audit("login_request", agent_id, cid or None, origin, decision, f"{status}:{detail}")
@@ -311,6 +341,14 @@ class Broker:
 
         if self.key is None:
             return out(L.VAULT_LOCKED, "unlock_the_vault")
+        if cid.lower().startswith(S.SCHEME):
+            # A gatehouse:// reference the user gave the agent instead of a password. Resolved only among
+            # accounts this agent has been given, so an unknown and a forbidden reference look the same.
+            mine = {g["credential_id"] for g in self.store.grants(agent_id=agent_id)}
+            hit = S.resolve_reference(self.vault.load(self.key), cid)     # same references the app shows
+            if hit is None or hit.id not in mine:
+                return out(L.PERMISSION_DENIED, "not_authorized")
+            cid = hit.id
         cred = self.vault.get(self.key, cid) if cid else None
         if cred is None:
             return out(L.PERMISSION_DENIED, "not_authorized")
@@ -403,6 +441,12 @@ class Broker:
         old, self.filler = self.filler, ws
         if old is not None and not old.closed:
             await old.close(code=1000, message=b"replaced")
+        if self._secrets_enabled():
+            # Show waiting prompts again, and tell the app which ones are still open.
+            for req in self.secrets.pending():
+                await self._show_prompt(req, ws)
+            await ws.send_json({"type": "secret_sync", "request_id": "",
+                                "pending": [req.id for req in self.secrets.pending()]})
         try:
             async for msg in ws:
                 if msg.type != web.WSMsgType.TEXT:
@@ -410,6 +454,9 @@ class Broker:
                 try:
                     data = json.loads(msg.data)
                 except ValueError:
+                    continue
+                if data.get("type") == "secret_answer":
+                    await self._secret_answered(ws, data)
                     continue
                 entry = self._filler_pending.get(str(data.get("request_id", "")))
                 if data.get("type") == "result" and entry and entry[0] is ws and not entry[1].done():
@@ -628,6 +675,88 @@ class Broker:
         self.store.audit("logout", agent_id, cid, None, "allowed", "local_session_removed")
         return {"account_id": cid, "status": "local_session_removed",
                 "detail": "cookies_and_storage_cleared_locally_website_session_may_still_be_valid"}
+
+    # --- secret requests ------------------------------------------------------------
+    # An agent asks the person for a value; the person answers in the Gatehouse app. Values stay in
+    # this process's memory and are handed out once, to the agent that asked. See secret_requests.py.
+
+    def _secrets_enabled(self) -> bool:
+        return self.store.get_setting("secret_requests", "0") == "1"
+
+    def _app_connected(self) -> bool:
+        return self.filler is not None and not self.filler.closed
+
+    async def _show_prompt(self, req: S.SecretRequest, ws=None) -> None:
+        ws = ws or self.filler
+        row = self.store.agent(req.agent_id)
+        try:
+            if ws is not None and not ws.closed:
+                await ws.send_json(req.prompt(row["name"] if row else ""))
+        except (ConnectionError, RuntimeError):
+            pass
+
+    async def _close_prompt(self, req: S.SecretRequest) -> None:
+        self.store.audit("secret_result", req.agent_id, decision="closed", result=f"{req.status}:{req.detail}")
+        try:
+            if self._app_connected():
+                await self.filler.send_json({"type": "secret_close", "request_id": req.id, "status": req.status})
+        except (ConnectionError, RuntimeError):
+            pass
+
+    async def _secret_answered(self, ws, data: dict) -> None:
+        if ws is not self.filler:
+            return
+        req = self.secrets.answer(data.get("request_id"), data.get("value"), bool(data.get("declined")))
+        if req is not None:
+            self.store.audit("secret_result", req.agent_id, decision="answered", result=f"{req.status}:{req.detail}")
+
+    async def _sweep_secrets(self) -> None:
+        while True:
+            await asyncio.sleep(SECRET_SWEEP)
+            for req in self.secrets.sweep():
+                await self._close_prompt(req)
+
+    async def h_secret_request(self, agent_id: str, p: dict) -> dict:
+        def out(status: str, detail: str) -> dict:
+            self.store.audit("secret_request", agent_id, decision="denied", result=f"{status}:{detail}")
+            return {"request_id": None, "status": status, "detail": detail}
+
+        if not self._secrets_enabled():
+            return out("permission_denied", "secret_requests_are_off_ask_the_user_to_turn_them_on_in_gatehouse_settings")
+        if not self._app_connected():
+            return out("app_not_running", "gatehouse_app_not_running_ask_the_user_to_open_it")
+        req = self.secrets.open(agent_id, p)
+        if isinstance(req, str):
+            return out("invalid_request", req)
+        self.store.audit("secret_request", agent_id, decision="allowed", result="prompt_shown")
+        await self._show_prompt(req)
+        return req.public()
+
+    async def h_secret_status(self, agent_id: str, p: dict) -> dict:
+        """Also the agent's heartbeat: a prompt nobody is waiting on any more is closed."""
+        req = self.secrets.own(agent_id, p.get("request_id"))
+        if req is None:
+            return {"request_id": p.get("request_id"), "status": "unknown_request", "detail": "expired_or_not_yours"}
+        self.secrets.poll(req)
+        return req.public()
+
+    async def h_secret_redeem(self, agent_id: str, p: dict) -> dict:
+        req = self.secrets.own(agent_id, p.get("request_id"))
+        if req is None:
+            return {"request_id": p.get("request_id"), "status": "unknown_request", "detail": "expired_or_not_yours"}
+        value = self.secrets.redeem(req)
+        if value is None:
+            return req.public()
+        self.store.audit("secret_result", agent_id, decision="allowed", result="redeemed")
+        return {**req.public(), "value": value}
+
+    async def h_secret_cancel(self, agent_id: str, p: dict) -> dict:
+        req = self.secrets.own(agent_id, p.get("request_id"))
+        if req is None:
+            return {"request_id": p.get("request_id"), "status": "unknown_request", "detail": "expired_or_not_yours"}
+        if self.secrets.cancel(req):
+            await self._close_prompt(req)
+        return req.public()
 
     # --- DevTools relay ------------------------------------------------------------
     async def h_cdp_version(self, request: web.Request):

@@ -11,6 +11,7 @@ import json
 import time
 
 from . import importer, totp as totp_mod
+from .secret_requests import references
 from .origins import OriginError, normalize_origin
 from .store import Store
 from .vault import Vault, new_credential
@@ -78,9 +79,10 @@ def duration(text: str, boot_id: str) -> dict:
 def overview(store: Store, vault: Vault, key: bytes, boot_id: str, handoffs: list[dict]) -> dict:
     creds = vault.load(key)
     names = {c.id: c.name for c in creds}
+    refs = references(creds)
     agents = {a["id"]: a["name"] for a in store.agents()}
     return {
-        "accounts": [{**c.public(), "login_url": c.login_url, "imported_url": c.imported_url,
+        "accounts": [{**c.public(), "reference": refs[c.id], "login_url": c.login_url, "imported_url": c.imported_url,
                       "pre_click": list(c.pre_click), "success_selector": c.success_selector, "allow_safari": c.allow_safari,
                       "failures": store.failures(c.id), "updated_at": c.updated_at} for c in creds],
         "agents": [{"id": a["id"], "name": a["name"], "created_at": a["created_at"], "revoked_at": a["revoked_at"]}
