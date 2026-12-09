@@ -30,6 +30,10 @@ Changing anything asks for your Mac password or Touch ID. That's on purpose: you
 
 When a website shows a CAPTCHA, you get a notification. Click it, solve the check in the window that opens, and the agent carries on.
 
+**Secrets without the chat.** When an agent needs something only you have, such as an API key, a pairing code or your sudo password, it can ask Gatehouse instead of asking in the chat. Switch on **Settings › Let agents ask you for secrets**. A private prompt opens: type the value, give a 1Password reference (`op://vault/item/field`), or decline. The agent receives a file only your account can read, deleted after 24 hours, and passes it to the command that needs it, so the value stays out of the conversation. Unlike website logins, this does give the value to the agent, so only answer requests you expect.
+
+**When an agent asks for a website password, give it a reference instead.** Every website in Gatehouse has one, such as `gatehouse://moodle` (copy it from the website's page). The agent hands the reference to Gatehouse, and Gatehouse signs in. The password still never reaches the agent.
+
 ## What it protects, and what it doesn't
 
 **Protected:**

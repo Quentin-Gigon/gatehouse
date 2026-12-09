@@ -104,6 +104,7 @@ struct WebsiteDetail: View {
                 LabeledContent("Sign-in page", value: account.loginUrl.isEmpty ? "Not set" : account.loginUrl)
                 LabeledContent("Websites", value: account.origins.isEmpty ? "None yet" : account.origins.joined(separator: "\n"))
                 LabeledContent("Password", value: "Stored, never shown")
+                if let ref = account.reference { ReferenceRow(reference: ref) }
                 LabeledContent("Two-factor codes", value: account.hasTotp ? "Filled in automatically" : "Not set up")
                 if account.failures >= 2 {
                     HStack {
@@ -472,5 +473,30 @@ struct ImportSheet: View {
             }
             csv = ""
         }
+    }
+}
+
+/// An account's gatehouse:// reference, with a copy button. Give it to an agent that asks for this
+/// password: the agent passes it to Gatehouse, which signs in. The password itself never leaves.
+struct ReferenceRow: View {
+    let reference: String
+    var compact = false
+    @Local private var copied = false
+
+    var body: some View {
+        let content = HStack(spacing: 6) {
+            Text(reference).font(.system(compact ? .caption : .body, design: .monospaced)).textSelection(.enabled)
+            Button {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(reference, forType: .string)
+                copied = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copied = false }
+            } label: {
+                Image(systemName: copied ? "checkmark" : "doc.on.doc")
+            }
+            .buttonStyle(.borderless)
+            .help("Copy the reference to give to an agent")
+        }
+        if compact { content } else { LabeledContent("Reference for agents") { content } }
     }
 }

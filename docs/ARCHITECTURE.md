@@ -10,6 +10,7 @@
 | Browser controller | `cdp.py` | In transit only | Starts Chromium on a debugging **pipe**; relays agent DevTools traffic through a gate |
 | Login engine | `login.py` | In transit only | Fills and submits forms in a broker-owned tab |
 | Daemon | `server.py` | Vault key in memory | Signed agent API, login orchestration, relay endpoints |
+| Secret requests | `secret_requests.py` | Values the person types for an agent, in memory until collected once | Agent asks, person answers in the app, adapter writes an owner-only file |
 | Human handoff | `handoff.py` | No (streams the login tab as images) | One-time local page for CAPTCHA/MFA while the gate is shut |
 | MCP adapter | `mcp_adapter.py` | Agent signing key | stdio MCP server; standard library only |
 | macOS deployment | `deploy/macos/` | Generated vault passphrase (service user only) | Service user, LaunchDaemon, private Chrome, `gatehouse-admin`, `gatehouse-connect` |

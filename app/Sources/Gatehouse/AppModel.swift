@@ -20,6 +20,7 @@ final class AppModel: ObservableObject {
 
     let api = BrokerAPI()
     let filler = FillerClient()
+    private let secretPanels = SecretPanels()
     private var timer: Timer?
     private var notified = Set<String>()
 
@@ -30,6 +31,11 @@ final class AppModel: ObservableObject {
         }
         Task { await poll() }
         Task { await detectHarnesses() }
+        filler.onSecretPrompt = { [weak self] p in self?.secretArrived(p) }
+        filler.onSecretClosed = { [weak self] id in
+            self?.secretPanels.close(id)
+            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [id])
+        }
         filler.start()
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
@@ -261,6 +267,57 @@ final class AppModel: ObservableObject {
         }
     }
 
+    // MARK: app channel (Safari sign-ins, secret requests)
+
+    /// Make sure this app holds a key for the service's app channel and is connected with it.
+    private func ensureAppChannel() async throws {
+        if FillerKey.load() == nil || attention?.appConnected != true {
+            struct Key: Decodable { var fillerKey: String }
+            FillerKey.save(try await api.call("filler/register", as: Key.self).fillerKey)
+            filler.restart()
+        }
+    }
+
+    // MARK: secret requests
+
+    var secretRequestsEnabled: Bool { attention?.secretRequestsEnabled == true }
+
+    func setSecretRequests(_ on: Bool) async {
+        let ok = await perform(on ? "Turning on secret requests…" : "Turning off secret requests…") { [self] in
+            if on { try await ensureAppChannel() }
+            try await api.send("secrets/settings", ["enabled": on])
+        }
+        if ok && on && !launchAtLogin { launchAtLogin = true }   // prompts need the app running
+    }
+
+    private func secretArrived(_ p: SecretPrompt) {
+        let c = UNMutableNotificationContent()
+        c.title = "\(p.agentTitle) is asking for a secret"
+        c.body = p.label
+        c.sound = .default
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: p.id, content: c, trigger: nil))
+        showSecret(p)
+    }
+
+    func showSecret(_ p: SecretPrompt) {
+        secretPanels.show(p, model: self)
+    }
+
+    private func finishSecret(_ id: String) {
+        secretPanels.close(id)
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [id])
+    }
+
+    /// Answer with a typed (or 1Password) value, or decline with nil.
+    func answerSecret(_ id: String, value: String?) {
+        filler.answerSecret(id, value: value)
+        finishSecret(id)
+    }
+
+    func showSecretPrompts() {
+        for p in filler.secretPrompts { showSecret(p) }
+    }
+
     // MARK: Safari
 
     var safariReady: Bool { SafariFiller.hasPermission && attention?.appConnected == true }
@@ -268,11 +325,7 @@ final class AppModel: ObservableObject {
     /// Let agents that control the screen sign in to this account in Safari, typed by this app.
     func setSafari(_ account: Account, allowed: Bool) async {
         let ok = await perform(allowed ? "Allowing in Safari…" : "Turning off Safari…") { [self] in
-            if allowed && (FillerKey.load() == nil || attention?.appConnected != true) {
-                struct Key: Decodable { var fillerKey: String }
-                FillerKey.save(try await api.call("filler/register", as: Key.self).fillerKey)
-                filler.restart()
-            }
+            if allowed { try await ensureAppChannel() }
             try await api.send("account/edit", ["account_id": account.id, "allow_safari": allowed])
         }
         if ok && allowed {

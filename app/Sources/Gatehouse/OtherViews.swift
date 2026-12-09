@@ -95,11 +95,21 @@ struct NeedsYouView: View {
     var body: some View {
         let o = model.overview
         Group {
-            if o.handoffs.isEmpty && o.approvals.isEmpty {
+            let secrets = model.attention?.secretRequests ?? 0
+            if o.handoffs.isEmpty && o.approvals.isEmpty && secrets == 0 {
                 ContentUnavailableView("Nothing needs you", systemImage: "checkmark.circle",
-                                       description: Text("When a website shows a CAPTCHA or an agent asks for new access, it appears here and as a notification."))
+                                       description: Text("When a website shows a CAPTCHA or an agent asks for new access or a secret, it appears here and as a notification."))
             } else {
                 Form {
+                    if secrets > 0 {
+                        Section("Secret requests") {
+                            HStack {
+                                Text("\(secrets) agent request\(secrets == 1 ? "" : "s") for a secret").font(.headline)
+                                Spacer()
+                                Button("Answer…") { model.showSecretPrompts() }.buttonStyle(.borderedProminent)
+                            }
+                        }
+                    }
                     if !o.handoffs.isEmpty {
                         Section {
                             ForEach(o.handoffs) { h in
@@ -348,6 +358,15 @@ struct SettingsView: View {
                 Text("Safari sign-in")
             } footer: {
                 Text("Used only for websites where you switched on \u{201C}Also allow in Safari\u{201D}. The app must be running, so it opens at login.")
+            }
+            Section {
+                Toggle("Let agents ask you for secrets", isOn: Binding(get: { model.secretRequestsEnabled }, set: { on in
+                    Task { await model.setSecretRequests(on) }
+                }))
+            } header: {
+                Text("Secret requests")
+            } footer: {
+                Text("When an agent needs an API key, a pairing code or a sudo password, it asks here instead of in the chat. You type the value (or a 1Password op:// reference) in a private prompt, and the agent gets it as a file only you and your agents can read, deleted after 24 hours. The app must be running, so it opens at login.")
             }
             Section("Service") {
                 LabeledContent("Status", value: model.service == .running ? "Running" : "Not running")
