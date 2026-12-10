@@ -123,7 +123,9 @@ struct SecretPromptView: View {
                     .font(.system(.body, design: .monospaced))
                     .onSubmit(send)
             }
-            if let error { Text(error).font(.caption).foregroundStyle(.red) }
+            if let error {
+                Text(error).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+            }
             Text("The agent gets what you enter here as a private file it can pass to a command, not as chat text; the file is deleted after 24 hours. Never enter a website password Gatehouse keeps: give the agent the website\u{2019}s gatehouse:// reference instead, and Gatehouse signs in for it.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
