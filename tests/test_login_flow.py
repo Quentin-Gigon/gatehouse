@@ -288,6 +288,8 @@ async def test_human_handoff_page_streams_and_replays_input(env):
     async with aiohttp.ClientSession(cookie_jar=jar) as viewer, aiohttp.ClientSession() as other:
         async with other.get(base) as resp:                      # the link alone shows only a code prompt
             assert resp.status == 200 and "gh_handoff" not in resp.cookies and "code" in await resp.text()
+            # a real browser must send the page's own origin with the code form, not "null"
+            assert resp.headers["Referrer-Policy"] != "no-referrer"
         async with other.get(base + "/ws") as resp:
             assert resp.status == 403
         async with other.post(base + "/claim", data={"code": "WRONG-CODE"}) as resp:

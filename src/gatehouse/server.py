@@ -581,7 +581,9 @@ class Broker:
     @staticmethod
     def _html(body: str, status: int = 200, **headers) -> web.Response:
         return web.Response(text=body, content_type="text/html", status=status, headers={
-            "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY",
+            # same-origin, not no-referrer: under no-referrer, Safari and Chrome send "Origin: null" with the
+            # code form's POST, and _local_only then refuses the claim. Nothing leaves 127.0.0.1 either way.
+            "Cache-Control": "no-store", "Referrer-Policy": "same-origin", "X-Frame-Options": "DENY",
             "Content-Security-Policy": "default-src 'none'; img-src data:; style-src 'unsafe-inline'; "
                                        "script-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'",
             **headers})
