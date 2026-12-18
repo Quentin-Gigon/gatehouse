@@ -37,6 +37,9 @@ UNSUPPORTED = "unsupported_login_flow"
 PENDING = "in_progress"
 CANCELLED = "cancelled"
 
+# A login form that reappears this long after the password went in means the phone-app approval expired.
+APPROVAL_EXPIRED_AFTER = 30.0
+
 _LIB = r"""
 const vis = el => { const r = el.getBoundingClientRect(), s = getComputedStyle(el);
   return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none' && !el.disabled && !el.readOnly; };
@@ -293,6 +296,7 @@ class LoginRun:
             # page without a success marker to check still means "already signed in", as before.
             st = await self._wait_fields()
         pw_done = user_done = otp_done = approval_waited = False
+        approval_secs = 0.0
         for _ in range(8):
             if st["origin"] not in self.allowed:
                 if pw_done and not st["pw"] and not st["otp"] and not cred.success_selector:
@@ -310,11 +314,15 @@ class LoginRun:
                         # Some sites keep the form on screen while they wait for approval in their phone
                         # app. With a success marker to confirm the outcome, wait for the person instead of
                         # calling it a wrong password. The form never gets a second submission.
-                        approval_waited, prev = True, st["sig"]
+                        approval_waited, prev, waited_from = True, st["sig"], time.monotonic()
                         st = await self._human(lambda s: s["success"] or not s["pw"] or s["otp"] or s["sig"] != prev,
                                                "waiting_for_approval", "approval_timeout")
+                        approval_secs = time.monotonic() - waited_from
                         continue
-                    raise _Abort(FAILED, "credentials_rejected")
+                    # The form came back. Right away, that is a wrong password; after a long wait for the phone
+                    # app, it is the site giving up on an approval that never came (it still counts as a failure).
+                    late = approval_waited and approval_secs >= APPROVAL_EXPIRED_AFTER
+                    raise _Abort(FAILED, "approval_not_completed" if late else "credentials_rejected")
                 if st["user"]:
                     await self._fill("user", cred.username)
                 await self._fill("pw", cred.password)
