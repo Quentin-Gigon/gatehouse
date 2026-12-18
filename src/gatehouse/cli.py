@@ -515,7 +515,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--totp", action="store_true", help="prompt for a TOTP secret")
     sp.add_argument("--approve-origin", action="append"); sp.add_argument("--remove-origin", action="append")
     sp.add_argument("--pre-click", action="append", help="CSS selector to click before the form appears (repeatable; '' clears)")
-    sp.add_argument("--success-selector", help="CSS selector present only when signed in")
+    sp.add_argument("--success-selector", help="CSS selector present only when signed in, or url:TEXT to match the "
+                    "address; also lets a login wait for approval in the site's phone app")
     add(acc, "remove", cmd_account_remove, "delete an account and revoke its grants").add_argument("account")
     add(acc, "unblock", cmd_account_unblock, "reset the failed-login counter").add_argument("account")
 

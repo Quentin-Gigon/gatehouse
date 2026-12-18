@@ -419,7 +419,7 @@ class Broker:
             status, detail = L.FAILED, "gatehouse_app_disconnected"
         finally:
             self._filler_pending.pop(req.id, None)
-            if status == L.FAILED and detail == "credentials_rejected":
+            if status == L.FAILED and detail in ("credentials_rejected", "approval_timeout"):
                 self.store.record_failure(req.credential_id)
             elif status in (L.SIGNED_IN, L.ALREADY):
                 self.store.clear_failures(req.credential_id)
@@ -522,7 +522,7 @@ class Broker:
             status, detail = L.FAILED, "browser_error"
         finally:
             self._close_handoffs(req.id)
-            if status == L.FAILED and detail in ("credentials_rejected", "code_rejected"):
+            if status == L.FAILED and detail in ("credentials_rejected", "code_rejected", "approval_timeout"):
                 self.store.record_failure(cred.id if cred else req.credential_id)
             elif status in (L.SIGNED_IN, L.ALREADY):
                 self.store.clear_failures(req.credential_id)
