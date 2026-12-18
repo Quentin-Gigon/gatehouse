@@ -67,6 +67,50 @@ async def test_wrong_password_is_tried_once_then_blocked(env):
     assert env.site.posts == 2
 
 
+async def test_form_built_late_by_script_is_found(env):
+    cid = env.add_account("/late-login")
+    env.grant(cid)
+    r = await env.login(cid)
+    assert r["status"] == L.SIGNED_IN, r
+    assert env.site.posts == 1
+
+
+async def test_waits_for_approval_in_phone_app_while_form_stays(env):
+    cid = env.add_account("/app-login", success_selector="#account")
+    env.grant(cid)
+
+    async def approve_later():
+        while env.site.posts == 0:
+            await asyncio.sleep(0.2)
+        await asyncio.sleep(8)                     # beyond one step: the form is still on screen
+        env.site.app_approved = True
+
+    approver = asyncio.ensure_future(approve_later())
+    r = await env.login(cid)
+    await approver
+    assert r["status"] == L.SIGNED_IN, r
+    assert env.site.posts == 1                       # one submission, never re-sent while waiting
+
+
+async def test_app_approval_that_never_comes_counts_as_failure(env):
+    cid = env.add_account("/app-login", success_selector="#account")
+    env.grant(cid)
+    r = await env.login(cid)
+    assert (r["status"], r["detail"]) == (L.FAILED, "approval_timeout")
+    assert env.site.posts == 1
+    await env.login(cid)
+    r = await env.login(cid)
+    assert r["detail"] == "blocked_after_repeated_failures_user_must_reset"
+
+
+async def test_success_selector_can_match_the_address(env):
+    cid = env.add_account("/app-login", success_selector="url:/home")
+    env.grant(cid)
+    env.site.app_approved = True
+    r = await env.login(cid)
+    assert r["status"] == L.SIGNED_IN, r
+
+
 async def test_redirect_to_unapproved_origin_gets_no_password(env):
     cid = env.add_account("/redirect-login")
     env.grant(cid)

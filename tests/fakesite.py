@@ -21,6 +21,7 @@ class Site:
         self.captcha_solved = False
         self.other_origin = ""
         self.approved = ""          # the origin the test account is approved for; hostile pages impersonate it
+        self.app_approved = False   # the person tapped "approve" in the site's phone app
 
     def app(self) -> web.Application:
         app = web.Application()
@@ -47,6 +48,10 @@ class Site:
         r.add_get("/formaction", self.formaction_page)
         r.add_get("/hang-login", self.hang_page)
         r.add_get("/planted.js", self.planted)
+        r.add_get("/late-login", self.late_page)
+        r.add_get("/app-login", self.app_page)
+        r.add_post("/app-login", self.app_post)
+        r.add_get("/app-status", self.app_status)
         return app
 
     def html(self, body: str) -> web.Response:
@@ -167,3 +172,34 @@ class Site:
     async def hang_page(self, request):
         return self.html("<html><body>" + FORM.format(action="/login", extra="") +
                          "<script>setTimeout(() => { while (true) {} }, 300)</script></body></html>")
+
+    # --- script-built and app-approval logins --------------------------------------
+    async def late_page(self, request):
+        """The form only exists once a script builds it, well after the load event."""
+        form = FORM.format(action="/login", extra="").replace("<html><body>", "").replace("</body></html>", "")
+        return self.html("<html><body><div id='app'>Loading</div><script>setTimeout(() => {"
+                         f"document.getElementById('app').innerHTML = {form!r}; }}, 1500)</script></body></html>")
+
+    async def app_page(self, request):
+        """Keeps the filled form on screen while it waits for approval in a phone app, then signs in."""
+        form = FORM.format(action="/app-login", extra="<p id='wait' hidden>Approve in the app</p>")
+        script = ("<script>document.querySelector('form').addEventListener('submit', e => { e.preventDefault();"
+                  "fetch('/app-login', {method: 'POST', body: new FormData(e.target)}).then(r => r.text()).then(t => {"
+                  "if (t !== 'pending') { location.href = '/login?error=1'; return; }"
+                  "document.getElementById('wait').hidden = false;"
+                  "const poll = setInterval(() => fetch('/app-status').then(r => r.text()).then(s => {"
+                  "if (s === 'ok') { clearInterval(poll); location.href = '/home'; } }), 300); }); });</script>")
+        return self.html(form.replace("</body>", script + "</body>"))
+
+    async def app_post(self, request):
+        data = await request.post()
+        self.posts += 1
+        self.received.append((request.host, data.get("password", "")))
+        return web.Response(text="pending" if data.get("password") == PASSWORD else "wrong")
+
+    async def app_status(self, request):
+        if not self.app_approved:
+            return web.Response(text="waiting")
+        resp = web.Response(text="ok")
+        resp.set_cookie("session", "ok", httponly=True)
+        return resp
