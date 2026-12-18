@@ -21,7 +21,7 @@ enum FillerKey {
         SecItemDelete(base as CFDictionary)
         var add = base
         add[kSecValueData as String] = Data(key.utf8)
-        add[kSecAttrLabel as String] = "Gatehouse Safari sign-in channel"
+        add[kSecAttrLabel as String] = "Gatehouse app channel (Safari sign-in, secret requests)"
         SecItemAdd(add as CFDictionary, nil)
     }
 }
@@ -30,6 +30,9 @@ enum FillerKey {
 @MainActor
 final class FillerClient: ObservableObject {
     @Published var connected = false
+    @Published var secretPrompts: [SecretPrompt] = []
+    var onSecretPrompt: ((SecretPrompt) -> Void)?
+    var onSecretClosed: ((String) -> Void)?
     private var task: URLSessionWebSocketTask?
     private var running = false
     private let filler = SafariFiller()
@@ -80,10 +83,32 @@ final class FillerClient: ObservableObject {
                 Self.send(t, ["type": "result", "request_id": rid, "status": status, "detail": detail])
             case "cancel":
                 filler.cancel(rid)
+            case "secret_request":
+                if let p = SecretPrompt(obj), !secretPrompts.contains(where: { $0.id == p.id }) {
+                    secretPrompts.append(p)
+                    onSecretPrompt?(p)
+                }
+            case "secret_sync":
+                // Sent on every (re)connection: drop prompts that closed while the app was away.
+                let open = Set(obj["pending"] as? [String] ?? [])
+                for p in secretPrompts where !open.contains(p.id) { onSecretClosed?(p.id) }
+                secretPrompts.removeAll { !open.contains($0.id) }
+            case "secret_close":
+                secretPrompts.removeAll { $0.id == rid }
+                onSecretClosed?(rid)
             default:
                 break
             }
         }
+    }
+
+    /// Your answer to a secret request: the value, or nil to decline.
+    func answerSecret(_ id: String, value: String?) {
+        secretPrompts.removeAll { $0.id == id }
+        guard let t = task else { return }
+        var msg: [String: Any] = ["type": "secret_answer", "request_id": id]
+        if let value { msg["value"] = value } else { msg["declined"] = true }
+        Self.send(t, msg)
     }
 
     private static func send(_ t: URLSessionWebSocketTask, _ obj: [String: Any]) {

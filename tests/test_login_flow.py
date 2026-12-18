@@ -67,6 +67,60 @@ async def test_wrong_password_is_tried_once_then_blocked(env):
     assert env.site.posts == 2
 
 
+async def test_form_built_late_by_script_is_found(env):
+    cid = env.add_account("/late-login")
+    env.grant(cid)
+    r = await env.login(cid)
+    assert r["status"] == L.SIGNED_IN, r
+    assert env.site.posts == 1
+
+
+async def test_waits_for_approval_in_phone_app_while_form_stays(env):
+    cid = env.add_account("/app-login", success_selector="#account")
+    env.grant(cid)
+
+    async def approve_later():
+        while env.site.posts == 0:
+            await asyncio.sleep(0.2)
+        await asyncio.sleep(8)                     # beyond one step: the form is still on screen
+        env.site.app_approved = True
+
+    approver = asyncio.ensure_future(approve_later())
+    r = await env.login(cid)
+    await approver
+    assert r["status"] == L.SIGNED_IN, r
+    assert env.site.posts == 1                       # one submission, never re-sent while waiting
+
+
+async def test_app_approval_that_never_comes_counts_as_failure(env):
+    cid = env.add_account("/app-login", success_selector="#account")
+    env.grant(cid)
+    r = await env.login(cid)
+    assert (r["status"], r["detail"]) == (L.FAILED, "approval_timeout")
+    assert env.site.posts == 1
+    await env.login(cid)
+    r = await env.login(cid)
+    assert r["detail"] == "blocked_after_repeated_failures_user_must_reset"
+
+
+async def test_expired_app_approval_is_not_called_a_wrong_password(env, monkeypatch):
+    monkeypatch.setattr("gatehouse.login.APPROVAL_EXPIRED_AFTER", 1.0)
+    cid = env.add_account("/app-login", success_selector="#account")
+    env.grant(cid)
+    env.site.app_expire_after = 8.5   # after the 6 s step wait, inside the 6 s approval wait
+    r = await env.login(cid)
+    assert (r["status"], r["detail"]) == (L.FAILED, "approval_not_completed"), r
+    assert env.site.posts == 1                  # the password went in once, never again
+
+
+async def test_success_selector_can_match_the_address(env):
+    cid = env.add_account("/app-login", success_selector="url:/home")
+    env.grant(cid)
+    env.site.app_approved = True
+    r = await env.login(cid)
+    assert r["status"] == L.SIGNED_IN, r
+
+
 async def test_redirect_to_unapproved_origin_gets_no_password(env):
     cid = env.add_account("/redirect-login")
     env.grant(cid)
@@ -244,6 +298,8 @@ async def test_human_handoff_page_streams_and_replays_input(env):
     async with aiohttp.ClientSession(cookie_jar=jar) as viewer, aiohttp.ClientSession() as other:
         async with other.get(base) as resp:                      # the link alone shows only a code prompt
             assert resp.status == 200 and "gh_handoff" not in resp.cookies and "code" in await resp.text()
+            # a real browser must send the page's own origin with the code form, not "null"
+            assert resp.headers["Referrer-Policy"] != "no-referrer"
         async with other.get(base + "/ws") as resp:
             assert resp.status == 403
         async with other.post(base + "/claim", data={"code": "WRONG-CODE"}) as resp:

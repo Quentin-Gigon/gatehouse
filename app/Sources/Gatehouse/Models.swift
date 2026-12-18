@@ -15,6 +15,7 @@ struct Account: Codable, Identifiable, Hashable {
     var successSelector: String
     var failures: Int
     var allowSafari: Bool?
+    var reference: String?
     var id: String { accountId }
 
     /// "goodreads.com" for "https://www.goodreads.com"
@@ -99,8 +100,10 @@ struct Attention: Codable, Equatable {
     var approvals: Int
     var loginsDisabled: Bool
     var appConnected: Bool?
+    var secretRequestsEnabled: Bool?
+    var secretRequests: Int?
 
-    var count: Int { handoffs.count + approvals }
+    var count: Int { handoffs.count + approvals + (secretRequests ?? 0) }
 }
 
 struct ActivityRow: Codable, Identifiable, Hashable {

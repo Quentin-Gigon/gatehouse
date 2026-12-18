@@ -37,6 +37,9 @@ UNSUPPORTED = "unsupported_login_flow"
 PENDING = "in_progress"
 CANCELLED = "cancelled"
 
+# A login form that reappears this long after the password went in means the phone-app approval expired.
+APPROVAL_EXPIRED_AFTER = 30.0
+
 _LIB = r"""
 const vis = el => { const r = el.getBoundingClientRect(), s = getComputedStyle(el);
   return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none' && !el.disabled && !el.readOnly; };
@@ -59,7 +62,8 @@ _STATE = "(sel => {" + _LIB + r"""
   const f = find();
   const captcha = !!document.querySelector('iframe[src*="recaptcha"],iframe[src*="hcaptcha"],iframe[src*="turnstile"],' +
     'iframe[src*="arkoselabs"],iframe[title*="captcha" i],.g-recaptcha,.h-captcha,[id*="captcha" i],[name*="captcha" i],img[src*="captcha" i]');
-  let ok = false; try { ok = !!(sel && document.querySelector(sel)); } catch (e) {}
+  // "url:<text>" matches the address instead of an element, for apps whose signed-in pages share no stable markup.
+  let ok = false; try { ok = !!(sel && (sel.startsWith('url:') ? location.href.includes(sel.slice(4)) : document.querySelector(sel))); } catch (e) {}
   return JSON.stringify({origin: location.origin, href: location.href, ready: document.readyState,
     pw: f.pw.length, user: f.user.length, otp: f.otp.length, captcha, success: ok,
     sig: location.href + '|' + f.inputs.map(i => i.type + ':' + i.name + ':' + i.id).join(',')});
@@ -214,9 +218,9 @@ class LoginRun:
         elif r != "ok":
             raise _Abort(FAILED, r)
 
-    async def _human(self, done) -> dict:
-        """Hold the gate shut while a person finishes a challenge in the browser window."""
-        self.on_status(HUMAN, "waiting_for_user")
+    async def _human(self, done, waiting: str = "waiting_for_user", timeout_detail: str = "human_verification_timeout") -> dict:
+        """Hold the gate shut while a person finishes a challenge in the browser window or on their phone."""
+        self.on_status(HUMAN, waiting)
         end = time.monotonic() + self.t.human
         while time.monotonic() < end:
             await asyncio.sleep(1.0)
@@ -224,7 +228,17 @@ class LoginRun:
             if done(st):
                 self.on_status(PENDING, "resumed")
                 return st
-        raise _Abort(FAILED, "human_verification_timeout")
+        raise _Abort(FAILED, timeout_detail)
+
+    async def _wait_fields(self) -> dict:
+        """Give a script-built login page up to one step to render its fields."""
+        end = time.monotonic() + self.t.step
+        while True:
+            st = await self._state()
+            if (st["pw"] or st["user"] or st["otp"] or st["success"] or st["captcha"]
+                    or st["origin"] not in self.allowed or time.monotonic() > end):
+                return st
+            await asyncio.sleep(0.25)
 
     async def open_tab(self) -> None:
         """Create the login tab, then close every other tab and clear what could carry planted code."""
@@ -276,7 +290,13 @@ class LoginRun:
                 break
             if await self._eval(_CLICK, self.allowed, sel) == "ok":
                 st = await self._wait_change(st["sig"])
-        pw_done = user_done = otp_done = False
+        if not (st["pw"] or st["user"] or st["otp"] or st["success"] or st["captcha"]) and (
+                cred.success_selector or _same_page(st["href"], cred.login_url)):
+            # Single-page apps build the form after the load event. A redirect away from the sign-in
+            # page without a success marker to check still means "already signed in", as before.
+            st = await self._wait_fields()
+        pw_done = user_done = otp_done = approval_waited = False
+        approval_secs = 0.0
         for _ in range(8):
             if st["origin"] not in self.allowed:
                 if pw_done and not st["pw"] and not st["otp"] and not cred.success_selector:
@@ -290,7 +310,19 @@ class LoginRun:
                     if st["captcha"]:
                         st = await self._human(lambda s: s["success"] or not s["pw"])
                         continue
-                    raise _Abort(FAILED, "credentials_rejected")
+                    if cred.success_selector and not approval_waited:
+                        # Some sites keep the form on screen while they wait for approval in their phone
+                        # app. With a success marker to confirm the outcome, wait for the person instead of
+                        # calling it a wrong password. The form never gets a second submission.
+                        approval_waited, prev, waited_from = True, st["sig"], time.monotonic()
+                        st = await self._human(lambda s: s["success"] or not s["pw"] or s["otp"] or s["sig"] != prev,
+                                               "waiting_for_approval", "approval_timeout")
+                        approval_secs = time.monotonic() - waited_from
+                        continue
+                    # The form came back. Right away, that is a wrong password; after a long wait for the phone
+                    # app, it is the site giving up on an approval that never came (it still counts as a failure).
+                    late = approval_waited and approval_secs >= APPROVAL_EXPIRED_AFTER
+                    raise _Abort(FAILED, "approval_not_completed" if late else "credentials_rejected")
                 if st["user"]:
                     await self._fill("user", cred.username)
                 await self._fill("pw", cred.password)
@@ -323,7 +355,7 @@ class LoginRun:
                     st = await self._human(lambda s: s["success"] or s["pw"] or s["otp"])
                     continue
                 return SIGNED_IN, "login_form_gone"
-            elif st["href"].split("?")[0].rstrip("/") != cred.login_url.split("?")[0].rstrip("/"):
+            elif not _same_page(st["href"], cred.login_url):
                 return ALREADY, "redirected_from_login_page"
             else:
                 raise _Abort(UNSUPPORTED, "no_login_form_found")
@@ -370,6 +402,10 @@ class LoginRun:
                     return True
                 await asyncio.sleep(0.1)
         return False
+
+
+def _same_page(href: str, login_url: str) -> bool:
+    return href.split("?")[0].split("#")[0].rstrip("/") == login_url.split("?")[0].split("#")[0].rstrip("/")
 
 
 def _reopenable(url: str) -> str:

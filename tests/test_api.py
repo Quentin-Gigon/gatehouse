@@ -141,8 +141,10 @@ async def test_mcp_adapter_end_to_end(env):
 
     assert (await asyncio.to_thread(rpc, "initialize", {"protocolVersion": "2025-06-18"}))["result"]["serverInfo"]["name"] == "gatehouse"
     tools = (await asyncio.to_thread(rpc, "tools/list"))["result"]["tools"]
-    assert {t["name"] for t in tools} == {"list_authorized_accounts", "request_login", "sign_in_in_safari", "get_login_status", "logout"}
-    assert not any("password" in json.dumps(t["inputSchema"]) for t in tools)     # no way to ask for a secret
+    assert {t["name"] for t in tools} == {"list_authorized_accounts", "request_login", "sign_in_in_safari", "get_login_status",
+                                          "logout", "request_secret", "discard_secret"}
+    # No way to ask for a stored credential. request_secret asks the person for a new value (test_secrets.py).
+    assert not any("password" in json.dumps(t["inputSchema"]) for t in tools if not t["name"].endswith("_secret"))
     listed = await asyncio.to_thread(rpc, "tools/call", {"name": "list_authorized_accounts", "arguments": {}})
     assert cid in listed["result"]["content"][0]["text"]
     out = await asyncio.to_thread(rpc, "tools/call", {"name": "request_login", "arguments": {"account_id": cid}})
