@@ -22,6 +22,8 @@ class Site:
         self.other_origin = ""
         self.approved = ""          # the origin the test account is approved for; hostile pages impersonate it
         self.app_approved = False   # the person tapped "approve" in the site's phone app
+        self.app_expire_after = 0.0  # seconds after the password the site gives up on that approval (0: never)
+        self.app_posted_at = 0.0
 
     def app(self) -> web.Application:
         app = web.Application()
@@ -182,22 +184,29 @@ class Site:
 
     async def app_page(self, request):
         """Keeps the filled form on screen while it waits for approval in a phone app, then signs in."""
-        form = FORM.format(action="/app-login", extra="<p id='wait' hidden>Approve in the app</p>")
+        note = "<p>The request expired. Sign in again.</p>" if "expired" in request.query else ""
+        form = FORM.format(action="/app-login", extra=note + "<p id='wait' hidden>Approve in the app</p>")
         script = ("<script>document.querySelector('form').addEventListener('submit', e => { e.preventDefault();"
                   "fetch('/app-login', {method: 'POST', body: new FormData(e.target)}).then(r => r.text()).then(t => {"
                   "if (t !== 'pending') { location.href = '/login?error=1'; return; }"
                   "document.getElementById('wait').hidden = false;"
                   "const poll = setInterval(() => fetch('/app-status').then(r => r.text()).then(s => {"
-                  "if (s === 'ok') { clearInterval(poll); location.href = '/home'; } }), 300); }); });</script>")
+                  "if (s === 'ok') { clearInterval(poll); location.href = '/home'; }"
+                  "if (s === 'expired') { clearInterval(poll); location.href = '/app-login?expired=1'; } }), 300); }); });</script>")
         return self.html(form.replace("</body>", script + "</body>"))
 
     async def app_post(self, request):
         data = await request.post()
         self.posts += 1
         self.received.append((request.host, data.get("password", "")))
+        import time
+        self.app_posted_at = time.monotonic()
         return web.Response(text="pending" if data.get("password") == PASSWORD else "wrong")
 
     async def app_status(self, request):
+        import time
+        if self.app_expire_after and time.monotonic() - self.app_posted_at > self.app_expire_after:
+            return web.Response(text="expired")
         if not self.app_approved:
             return web.Response(text="waiting")
         resp = web.Response(text="ok")

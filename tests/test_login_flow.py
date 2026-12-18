@@ -103,6 +103,16 @@ async def test_app_approval_that_never_comes_counts_as_failure(env):
     assert r["detail"] == "blocked_after_repeated_failures_user_must_reset"
 
 
+async def test_expired_app_approval_is_not_called_a_wrong_password(env, monkeypatch):
+    monkeypatch.setattr("gatehouse.login.APPROVAL_EXPIRED_AFTER", 1.0)
+    cid = env.add_account("/app-login", success_selector="#account")
+    env.grant(cid)
+    env.site.app_expire_after = 8.5   # after the 6 s step wait, inside the 6 s approval wait
+    r = await env.login(cid)
+    assert (r["status"], r["detail"]) == (L.FAILED, "approval_not_completed"), r
+    assert env.site.posts == 1                  # the password went in once, never again
+
+
 async def test_success_selector_can_match_the_address(env):
     cid = env.add_account("/app-login", success_selector="url:/home")
     env.grant(cid)
